@@ -34,6 +34,14 @@ async function unzip(file){const b=new Uint8Array(await file.arrayBuffer()),v=ne
   if(v.getUint16(p+10,true)!==0)throw new Error("Pakai berkas backup yang dibuat aplikasi ini");
   const s=lo+30+v.getUint16(lo+26,true)+v.getUint16(lo+28,true);o[nm]=b.subarray(s,s+sz);p+=46+nl+xl+cl}
  return o}
+/* ---------- QRIS dinamis: baca string QRIS statis, sisipkan nominal, hitung ulang CRC16 ---------- */
+const tlv=x=>{const o=[];let i=0;while(i<x.length){const l=+x.slice(i+2,i+4);if(i+4>x.length||isNaN(l)||i+4+l>x.length)return null;o.push([x.slice(i,i+2),x.slice(i+4,i+4+l)]);i+=4+l}return o};
+const crc16=x=>{let c=0xFFFF;for(let i=0;i<x.length;i++){c^=x.charCodeAt(i)<<8;for(let j=0;j<8;j++)c=c&0x8000?((c<<1)^0x1021)&0xFFFF:(c<<1)&0xFFFF}return c.toString(16).toUpperCase().padStart(4,"0")};
+const qrisOk=x=>{x=(x||"").trim();if(x.slice(0,6)!=="000201"||x.length<50)return null;const t=tlv(x);if(!t||!t.length)return null;const k=t[t.length-1];if(k[0]!=="63"||k[1].length!==4||crc16(x.slice(0,-4))!==k[1].toUpperCase())return null;return{name:(t.find(a=>a[0]==="59")||["","Merchant"])[1]}};
+const qrisDyn=(x,amt)=>{const t=tlv(x.trim()).filter(a=>a[0]!=="63"&&a[0]!=="54").map(a=>a[0]==="01"?["01","12"]:a);let i=t.findIndex(a=>+a[0]>54);if(i<0)i=t.length;t.splice(i,0,["54",String(Math.round(amt))]);
+ const b=t.map(a=>a[0]+String(a[1].length).padStart(2,"0")+a[1]).join("")+"6304";return b+crc16(b)};
+const qrisImg=(x,amt)=>{try{const q=qrcode(0,"M");q.addData(qrisDyn(x,amt));q.make();return`<div class="qr" style="width:min(100%,280px);padding:6px">${q.createSvgTag({cellSize:4,margin:2,scalable:true}).replace("<svg",'<svg style="width:100%;height:auto;display:block"')}</div>`}catch{return null}};
+const readQR=f=>new Promise(r=>{const i=new Image(),u=URL.createObjectURL(f);i.onload=()=>{URL.revokeObjectURL(u);try{for(const k of[1,.6,.4]){const w=Math.round(Math.min(i.width,1600)*k),h=Math.round(i.height*w/i.width),c=document.createElement("canvas");c.width=w;c.height=h;const g=c.getContext("2d");g.drawImage(i,0,0,w,h);const q=jsQR(g.getImageData(0,0,w,h).data,w,h);if(q&&q.data)return r(q.data)}}catch{}r(null)};i.onerror=()=>r(null);i.src=u});
 /* ---------- backup & restore ---------- */
 async function exportZip(){const en=new TextEncoder(),files=[],pr=S.prods.map(p=>{const q={...p};if(p.img){q.img=`media/produk/prod_${p.id}.jpg`;files.push({n:q.img,d:d2b(p.img)})}return q});
  S.cfg.lastBackup=Date.now();const c={...S.cfg};if(c.qris){files.push({n:"media/qris_merchant.jpg",d:d2b(c.qris)});c.qris="media/qris_merchant.jpg"}
@@ -71,16 +79,16 @@ ringkas:()=>{const t0=new Date().setHours(0,0,0,0),td=S.txs.filter(t=>t.t>=t0),m
  <div class="hero">Omzet hari ini<strong>${rp(td.reduce((s,t)=>s+t.total,0))}</strong>${td.length} transaksi berhasil</div>
  <h2>Produk terlaris</h2>${top.length?top.map(([k,v])=>`<div class="row"><div>${e(k)}<small>${v} terjual</small><div class="bar" style="width:${v/mx*100}%"></div></div></div>`).join(""):"<p>Belum ada penjualan.</p>"}
  <h2>Riwayat struk</h2>${S.txs.slice().reverse().slice(0,30).map(t=>`<button class="row b g" style="width:100%;text-align:left;border-radius:0;border-width:0 0 1px" data-a="rc" data-i="${t.id}"><div>${t.no}<small>${fd(t.t)}, ${t.m}</small></div><b>${rp(t.total)}</b></button>`).join("")||"<p>Belum ada struk.</p>"}</main>${nav()}</div>`},
-atur:()=>{const c=S.cfg;return`<div class="view">${hdr()}<main class="body"><h2>Identitas toko</h2><div class="sec">
+atur:()=>{const c=S.cfg,qd=qrisOk(c.qrisStr);return`<div class="view">${hdr()}<main class="body"><h2>Identitas toko</h2><div class="sec">
  <label for="s-n">Nama toko</label><input id="s-n" class="in" value="${e(c.name)}"><label for="s-a">Alamat singkat</label><input id="s-a" class="in" value="${e(c.addr)}"><label for="s-t">Telepon</label><input id="s-t" class="in" value="${e(c.tel)}" inputmode="tel"><label for="s-f">Catatan kaki struk</label><input id="s-f" class="in" value="${e(c.foot)}"><button class="b w" data-a="saveid">Simpan identitas</button></div>
- <h2>QRIS merchant</h2><div class="sec">${c.qris?`<img class="qr" src="${c.qris}" alt="QRIS toko">`:"<p>Belum ada gambar QRIS.</p>"}<label for="s-q">Unggah gambar QRIS (QRIS statis, pembeli mengetik nominal sendiri)</label><input id="s-q" type="file" accept="image/*" class="in"></div>
+ <h2>QRIS merchant</h2><div class="sec">${qd?`<p><b>QRIS dinamis aktif</b><br>${e(qd.name)}</p>`:`<p>${c.qris?"Tersimpan sebagai gambar (statis). Tempel teks QRIS agar nominal terisi otomatis.":"Belum ada QRIS."}</p>`}${c.qris?`<img class="qr" src="${c.qris}" alt="QRIS toko">`:""}<label for="s-q">Unggah gambar QRIS (dibaca otomatis)</label><input id="s-q" type="file" accept="image/*" class="in"><label for="s-qs">Atau tempel teks QRIS (diawali 000201)</label><textarea id="s-qs" class="in" rows="3" placeholder="000201010211..."></textarea><button class="b w" data-a="qsave">Simpan teks QRIS</button>${qd?`<button class="b g w" style="margin-top:8px" data-a="qdel">Hapus QRIS</button>`:""}</div>
  <h2>Ganti PIN</h2><div class="sec"><label for="s-po">PIN Pemilik baru (4 angka)</label><input id="s-po" class="in" type="password" inputmode="numeric" maxlength="4"><label for="s-pk">PIN Kasir baru (4 angka)</label><input id="s-pk" class="in" type="password" inputmode="numeric" maxlength="4"><button class="b w" data-a="savepin">Simpan PIN</button></div>
  <h2>Backup dan pulihkan</h2><div class="sec"><p>${c.lastBackup?"Backup terakhir: "+fd(c.lastBackup):"Belum pernah backup."}</p><button class="b l w" data-a="exp">Export backup (.zip)</button><p>Di perangkat baru, pilih berkas .zip untuk menimpa seluruh data.</p><input id="s-z" type="file" accept=".zip,application/zip" class="in"></div></main>${nav()}</div>`}
 };
 function dots(){return[0,1,2,3].map(i=>`<i class="${i<S.pin.length?"on":""}"></i>`).join("")}
 function grid(){const q=S.q.toLowerCase(),l=act().filter(p=>(p.name+" "+(p.cat||"")).toLowerCase().includes(q));
  $("#grid").innerHTML=!act().length?`<p style="grid-column:1/-1">${S.role==="O"?"Belum ada produk. Tambahkan di tab Produk.":"Belum ada produk. Minta pemilik menambahkannya."}</p>`:l.map(p=>`<button class="pc" data-a="add" data-i="${p.id}"><span class="ph" style="background:${tint(p.name)}">${p.img?`<img src="${p.img}" alt="">`:e(p.name[0])}</span><b>${e(p.name)}</b><small>${rp(p.price)}</small>${S.cart[p.id]?`<i class="qb">${S.cart[p.id]}</i>`:""}</button>`).join("")||"<p style=\"grid-column:1/-1\">Tidak ada yang cocok.</p>"}
-function bar(){const c=cartRows().reduce((s,r)=>s+r.q,0);$("#bar").innerHTML=c?`<div>${c} item<strong>${rp(tot())}</strong></div><button class="b l" data-a="cart">Lihat keranjang</button>`:""}
+function bar(){const c=cartRows().reduce((s,r)=>s+r.q,0);$("#bar").innerHTML=c?`<div>${c} item<strong>${rp(tot())}</strong></div>${qrisOk(S.cfg.qrisStr)?`<button class="b" style="background:#ffffff26" data-a="cart">Keranjang</button><button class="b l" data-a="qpay">QRIS</button>`:`<button class="b l" data-a="cart">Lihat keranjang</button>`}`:""}
 function paint(){const v=$(".view");if(!v||S.view==="login")return;const sc=$(".body")?.scrollTop;v.outerHTML=SC[S.view]();if(S.view==="kasir"){grid();bar()}if(sc)$(".body").scrollTop=sc}
 const modal=h=>{const m=$("#m");m.innerHTML=`<div class="sh">${h}</div>`;m.className="on"},close=()=>{$("#m").className="";$("#m").innerHTML=""};
 let tt;function tst(s){const t=$("#t");t.textContent=s;t.style.display="block";clearTimeout(tt);tt=setTimeout(()=>t.style.display="none",3200)}
@@ -93,11 +101,11 @@ function go(v,ev){const old=$(".view"),tmp=document.createElement("div");S.view=
  const g=document.createElement("i");g.className="ring";g.style.cssText=`left:${x}px;top:${y}px`;app.append(g);
  g.animate({width:["0px",2*R+"px"],height:["0px",2*R+"px"],opacity:[1,0]},o).onfinish=()=>g.remove()}
 /* ---------- aksi ---------- */
-function cartSheet(){const rows=cartRows(),T=tot(),qr=S.cfg.qris;if(!rows.length)return close();
+function cartSheet(){const rows=cartRows(),T=tot(),qr=S.cfg.qris,qd=S.cfg.qrisStr&&qrisOk(S.cfg.qrisStr)?qrisImg(S.cfg.qrisStr,T):null;if(!rows.length)return close();
  modal(`<h2>Keranjang</h2>${rows.map(({p,q})=>`<div class="row"><div>${e(p.name)}<small>${rp(p.price)}</small></div><div class="q" style="flex:0"><button data-a="dec" data-i="${p.id}" aria-label="Kurangi">−</button><b>${q}</b><button data-a="add" data-i="${p.id}" data-s="1" aria-label="Tambah">+</button></div></div>`).join("")}
  <p class="tot">${rp(T)}</p><div class="seg" style="margin-bottom:12px">${["Tunai","QRIS"].map(k=>`<button class="b ${S.pm===k?"":"g"}" style="flex:1" data-a="pm" data-i="${k}">${k}</button>`).join("")}</div>
  ${S.pm==="Tunai"?`<label for="cash">Uang diterima</label><input id="cash" class="in" inputmode="numeric" placeholder="0"><div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px"><button class="b g sm" data-a="qk" data-i="${T}">Uang pas</button>${[20000,50000,100000].map(v=>`<button class="b g sm" data-a="qk" data-i="${v}">${n(v)}</button>`).join("")}</div><p id="chg">Kembalian: -</p>`
- :(qr?`<p>Minta pembeli membayar <b>${rp(T)}</b>. Cek uang masuk sebelum menyelesaikan.</p><img class="qr" src="${qr}" alt="QRIS toko">`:`<p>Gambar QRIS belum diunggah pemilik.</p>`)}
+ :(qd?`<p>Pembeli scan QR di bawah. Nominal <b>${rp(T)}</b> terisi otomatis. Cek uang masuk sebelum menyelesaikan.</p>${qd}`:qr?`<p>Minta pembeli membayar <b>${rp(T)}</b>. Cek uang masuk sebelum menyelesaikan.</p><img class="qr" src="${qr}" alt="QRIS toko">`:`<p>Gambar QRIS belum diunggah pemilik.</p>`)}
  <button id="fin" class="b l w" data-a="fin" ${S.pm==="Tunai"?"disabled":""}>Selesaikan transaksi</button>`)}
 function cashChk(){const v=+($("#cash").value.replace(/\D/g,"")||0),T=tot();$("#cash").value=v?n(v):"";$("#chg").textContent=v>=T?"Kembalian: "+rp(v-T):"Kurang "+rp(T-v);$("#fin").disabled=v<T}
 const rc=t=>`<div id="rc" class="rc"><b>${e(S.cfg.name)}</b><br>${e(S.cfg.addr)}<br>${e(S.cfg.tel)}<hr>No ${t.no}<br>${fd(t.t)}<br>Oleh ${t.by}<hr>${t.items.map(i=>`<div class="rw"><span>${e(i.n)} x${i.q}</span><span>${n(i.p*i.q)}</span></div>`).join("")}<hr><div class="rw"><b>Total</b><b>${rp(t.total)}</b></div><div class="rw"><span>${t.m}</span><span>${t.m==="Tunai"?rp(t.cash):""}</span></div>${t.m==="Tunai"?`<div class="rw"><span>Kembali</span><span>${rp(t.cash-t.total)}</span></div>`:""}<hr><div style="text-align:center">${e(S.cfg.foot)}</div></div>`;
@@ -128,21 +136,21 @@ const A={
  saveid:async()=>{Object.assign(S.cfg,{name:$("#s-n").value.trim()||"Toko Saya",addr:$("#s-a").value.trim(),tel:$("#s-t").value.trim(),foot:$("#s-f").value.trim()});await saveCfg();paint();tst("Identitas toko tersimpan.")},
  savepin:async()=>{const o=$("#s-po").value,k=$("#s-pk").value;if(!/^\d{4}$/.test(o)&&!/^\d{4}$/.test(k))return tst("Isi PIN 4 angka.");
   if(/^\d{4}$/.test(o))S.cfg.pinO=await hash(o);if(/^\d{4}$/.test(k))S.cfg.pinK=await hash(k);S.cfg.defPin=false;await saveCfg();paint();tst("PIN diperbarui.")},
- exp:exportZip
+ exp:exportZip,
+ qpay:()=>{S.pm="QRIS";cartSheet()},
+ qsave:async()=>{const x=$("#s-qs").value.replace(/[\r\n]+/g,"").trim();if(!qrisOk(x))return tst("Teks QRIS tidak valid (format atau CRC tidak cocok).");S.cfg.qrisStr=x;await saveCfg();paint();tst("QRIS dinamis aktif.")},
+ qdel:async()=>{if(!confirm("Hapus QRIS toko?"))return;S.cfg.qris=null;S.cfg.qrisStr=null;await saveCfg();paint()}
 };
 function paint2(){const v=$(".view");v.outerHTML=SC.login();document.body.style.background="var(--blue)"}
 document.addEventListener("click",ev=>{const el=ev.target.closest("[data-a]");if(ev.target.id==="m")return close();if(!el)return;window.lastEv=ev;A[el.dataset.a]?.(el.dataset.i,ev,el)});
 document.addEventListener("input",ev=>{if(ev.target.id==="q"){S.q=ev.target.value;grid()}if(ev.target.id==="cash")cashChk()});
 document.addEventListener("change",async ev=>{const t=ev.target,f=t.files&&t.files[0];if(!f)return;
  if(t.id==="f-i"){S.pimg=await shrink(f);const p=$("#pv");if(S.pimg){p.src=S.pimg;p.style.display="block"}}
- if(t.id==="s-q"){const d=await shrink(f,800);if(d){S.cfg.qris=d;await saveCfg();paint();tst("QRIS tersimpan.")}}
+ if(t.id==="s-q"){const d=await shrink(f,800),x=await readQR(f);if(x&&qrisOk(x)){S.cfg.qrisStr=x.trim();S.cfg.qris=d||S.cfg.qris;await saveCfg();paint();tst("QRIS dinamis aktif.")}
+  else if(d){S.cfg.qris=d;S.cfg.qrisStr=null;await saveCfg();paint();tst(x?"Isi QR bukan QRIS yang valid. Disimpan sebagai gambar statis.":"QR tidak terbaca. Tempel teks QRIS agar nominal terisi otomatis.")}}
  if(t.id==="s-z")importZip(f)});
 /* ---------- mulai ---------- */
 (async()=>{let warn=false;try{await open()}catch{warn=true}
  try{S.cfg=await kvGet("cfg");S.prods=(await kvGet("prods"))||[];S.txs=(await dbx("tx","readonly",o=>o.getAll()))||[]}catch{warn=true}
  if(!S.cfg){S.cfg={name:"Toko Saya",addr:"",tel:"",foot:"Terima kasih telah berbelanja",pinO:await hash("1234"),pinK:await hash("0000"),qris:null,lastBackup:null,defPin:true};await saveCfg()}
  go("login");if(warn)tst("Penyimpanan lokal tidak tersedia. Data hilang saat halaman ditutup.")})();
-
-
-
-
